@@ -3,6 +3,7 @@
 #pragma warning disable ASPIREPUBLISHERS001
 #pragma warning disable ASPIREAWSPUBLISHERS001
 
+using Amazon.CDK.CloudAssemblySchema;
 using Aspire.Hosting.ApplicationModel;
 using Aspire.Hosting.AWS.CDK;
 using Aspire.Hosting.AWS.Deployment.CDKPublishTargets;
@@ -43,7 +44,8 @@ internal class CDKPublishingStep(IServiceProvider serviceProvider, ILogger<CDKPu
             ApplyDefaultPublishTargetAnnotations(model, environment);
             await ProcessResources(context, model, environment, cancellationToken);
 
-            environment.CDKApp.Synth();
+            var cloudAssembly = environment.CDKApp.Synth();
+            ThrowIfContextIsMissing(cloudAssembly.Manifest.Missing);
 
             if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows) && !environment.Config.DisablePlatformCorrection)
             {
@@ -67,6 +69,22 @@ internal class CDKPublishingStep(IServiceProvider serviceProvider, ILogger<CDKPu
 
             await step.FailAsync($"Failed to synthesize CDK application: {ex}", cancellationToken);
         }
+    }
+
+    /// <summary>
+    /// CDK writes placeholder values, like the availability zones dummy1a and dummy1b, for context it couldn't resolve.
+    /// A template with placeholders fails to deploy, so stop the publish with an error that says what is missing.
+    /// </summary>
+    internal static void ThrowIfContextIsMissing(IMissingContext[]? missingContext)
+    {
+        if (missingContext == null || missingContext.Length == 0)
+            return;
+
+        var keys = string.Join(", ", missingContext.Select(context => context.Key));
+        throw new InvalidOperationException(
+            $"The CDK application needs context values that could not be resolved: {keys}. " +
+            "CDK uses placeholder values for missing context, so the generated templates can't be deployed. " +
+            "Install the AWS CDK CLI and make sure AWS credentials and a region are configured, so the context can be generated, then publish again.");
     }
 
     /// <summary>

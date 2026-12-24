@@ -1,0 +1,11 @@
+{
+  "Projects": [
+    {
+      "Name": "Aspire.Hosting.AWS",
+      "Type": "Patch",
+      "ChangelogMessages": [
+        "Fix publish writing the placeholder availability zones dummy1a and dummy1b for the default VPC when the CDK context has no availability zones: they are now looked up with the EC2 API, and publish fails with a clear error if the synthesized app still needs context it couldn't resolve"
+      ]
+    }
+  ]
+}
