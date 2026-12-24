@@ -2,6 +2,7 @@
 
 using Amazon.CDK;
 using Amazon.CloudFormation;
+using Amazon.EC2;
 using Amazon.Runtime;
 using Amazon.Runtime.Credentials;
 using Amazon.SecurityToken;
@@ -53,6 +54,8 @@ public abstract class AWSCDKEnvironmentResource : Resource, IComputeEnvironmentR
     protected AWSCDKEnvironmentResource(string name, bool isPublishMode, CDKDefaultsProviderFactory cdkDefaultsProviderFactory, AWSCDKEnvironmentResourceConfig? environmentResourceConfig)
     : base(name)
     {
+        AvailabilityZoneLookup = LookupAvailabilityZones;
+
         // If CDK_CONTEXT_JSON_OUTPUT_ENV_VARIABLE is set that means we are in the fork mode
         // generating the CDK context. In that case we are always in publish mode.
         if (Environment.GetEnvironmentVariable(CDK_CONTEXT_JSON_OUTPUT_ENV_VARIABLE) != null)
@@ -233,6 +236,78 @@ public abstract class AWSCDKEnvironmentResource : Resource, IComputeEnvironmentR
         return environment;
     }
 
+    /// <summary>
+    /// Looks up the availability zones of a region. Tests replace it to avoid calling AWS.
+    /// </summary>
+    internal Func<string, IList<string>> AvailabilityZoneLookup { get; set; }
+
+    /// <summary>
+    /// Makes sure the CDK context has the availability zones of the stack's account and region.
+    /// </summary>
+    /// <remarks>
+    /// The VPC construct reads the zones from the CDK context. When the stack has an account and region but the
+    /// context has no zones, for example because the CDK CLI isn't installed or the context generation failed,
+    /// CDK writes the placeholder zones dummy1a and dummy1b into the template and CloudFormation can't create the
+    /// subnets. Looking the zones up with the EC2 API gives the same list the CDK CLI would have stored.
+    /// </remarks>
+    internal IDictionary<string, object>? AddAvailabilityZonesContext(IDictionary<string, object>? context, IEnvironment cdkEnvironment, ILogger? logger)
+    {
+        if (cdkEnvironment.Account == null || cdkEnvironment.Region == null)
+            return context;
+
+        var contextKey = $"availability-zones:account={cdkEnvironment.Account}:region={cdkEnvironment.Region}";
+        if (context != null && context.ContainsKey(contextKey))
+            return context;
+
+        try
+        {
+            var zones = AvailabilityZoneLookup(cdkEnvironment.Region);
+            if (zones.Count == 0)
+                return context;
+
+            var updatedContext = context == null ? new Dictionary<string, object>() : new Dictionary<string, object>(context);
+            updatedContext[contextKey] = zones.ToArray();
+
+            logger?.LogInformation("The CDK context has no availability zones for region {Region}. Using {AvailabilityZones} from the EC2 API.",
+                cdkEnvironment.Region, string.Join(", ", zones));
+
+            return updatedContext;
+        }
+        catch (Exception ex)
+        {
+            logger?.LogWarning(ex, "Failed to look up the availability zones for region {Region}.", cdkEnvironment.Region);
+            return context;
+        }
+    }
+
+    private IList<string> LookupAvailabilityZones(string region)
+    {
+        AmazonEC2Config config;
+        AWSCredentials? awsCredentials;
+        if (Config.AWSSDKConfig != null)
+        {
+            config = Config.AWSSDKConfig.CreateServiceConfig<AmazonEC2Config>();
+            awsCredentials = DefaultAWSCredentialsIdentityResolver.GetCredentials(config);
+        }
+        else
+        {
+            config = new AmazonEC2Config();
+            awsCredentials = DefaultAWSCredentialsIdentityResolver.GetCredentials();
+        }
+
+        config.RegionEndpoint = Amazon.RegionEndpoint.GetBySystemName(region);
+
+        using var client = new AmazonEC2Client(awsCredentials, config);
+        client.BeforeRequestEvent += SdkUtilities.ConfigureUserAgentString;
+
+        // Same filter as the CDK CLI's availability zone context provider.
+        var response = client.DescribeAvailabilityZonesAsync(new Amazon.EC2.Model.DescribeAvailabilityZonesRequest()).GetAwaiter().GetResult();
+        return (response.AvailabilityZones ?? [])
+            .Where(zone => zone.State == AvailabilityZoneState.Available)
+            .Select(zone => zone.ZoneName)
+            .ToList();
+    }
+
     internal AmazonCloudFormationClient GetCloudFormationClient()
     {
         try
@@ -323,6 +398,23 @@ public class AWSCDKEnvironmentResource<T> : AWSCDKEnvironmentResource
     }
 
     protected override IDictionary<string, object>? GetCDKContext(ILogger? logger)
+    {
+        var context = GenerateCDKContextWithCDKCLI(logger);
+
+        IEnvironment cdkEnvironment;
+        try
+        {
+            cdkEnvironment = GetCDKEnvironment();
+        }
+        catch
+        {
+            return context;
+        }
+
+        return AddAvailabilityZonesContext(context, cdkEnvironment, logger);
+    }
+
+    private IDictionary<string, object>? GenerateCDKContextWithCDKCLI(ILogger? logger)
     {
         try
         {
