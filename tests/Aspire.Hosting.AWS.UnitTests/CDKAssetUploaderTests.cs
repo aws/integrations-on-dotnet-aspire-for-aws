@@ -2,6 +2,7 @@
 
 using System.IO.Compression;
 using Amazon;
+using Amazon.CDK.AWS.S3.Assets;
 using Amazon.CDK.CloudAssemblySchema;
 using Amazon.Runtime;
 using Amazon.S3;
@@ -9,6 +10,7 @@ using Amazon.S3.Model;
 using Amazon.SecurityToken;
 using Amazon.SecurityToken.Model;
 using Aspire.Hosting.AWS.Provisioning;
+using Aspire.Hosting.AWS.Utils;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Xunit;
@@ -347,6 +349,33 @@ public class CDKAssetUploaderTests
             () => uploader.UploadFileAssetsAsync(assets, Path.GetTempPath(), CancellationToken.None));
 
         Assert.Contains("region", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task GetAssetManifests_FindsTheFileAssetsOfASynthesizedStack()
+    {
+        await SystemCapabilityEvaluator.CheckNodeInstallationAsync();
+
+        var tempFile = Path.GetTempFileName();
+        var outputDir = Directory.CreateTempSubdirectory();
+        try
+        {
+            File.WriteAllText(tempFile, "asset content");
+            var app = new Amazon.CDK.App(new Amazon.CDK.AppProps { Outdir = outputDir.FullName });
+            var stack = new Amazon.CDK.Stack(app, "AssetStack");
+            var asset = new Asset(stack, "File", new AssetProps { Path = tempFile });
+
+            var manifests = CDKStackResourceProvisioner.GetAssetManifests(app.Synth().GetStackByName(stack.StackName));
+
+            var manifest = Assert.Single(manifests);
+            var destinations = manifest.Files!.Values.SelectMany(file => file.Destinations.Values);
+            Assert.Contains(destinations, destination => destination.ObjectKey == asset.S3ObjectKey);
+        }
+        finally
+        {
+            File.Delete(tempFile);
+            outputDir.Delete(recursive: true);
+        }
     }
 
     private static Mock<IAmazonSecurityTokenService> BuildMockSts(string accountId, string region)
