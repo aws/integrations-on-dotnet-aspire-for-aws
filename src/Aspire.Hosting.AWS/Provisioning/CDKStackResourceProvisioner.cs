@@ -3,6 +3,7 @@
 using Amazon.CDK.CloudAssemblySchema;
 using Amazon.CDK.CXAPI;
 using Amazon.CloudFormation;
+using Amazon.JSII.Runtime.Deputy;
 using Aspire.Hosting.ApplicationModel;
 using Aspire.Hosting.AWS.CDK;
 using Microsoft.Extensions.Logging;
@@ -28,13 +29,23 @@ internal sealed class CDKStackResourceProvisioner(
             throw new AWSProvisioningException("Failed to provision stack assets. Could not retrieve stack artifact.");
         }
 
-        var manifests = artifact.Dependencies
-            .OfType<AssetManifestArtifact>()
-            .Select(a => a.Contents)
-            .ToList();
+        var manifests = GetAssetManifests(artifact);
 
         await CheckAndUploadManifestsAsync(manifests, artifact.Assembly.Directory, resource.AWSSDKConfig, logger, cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// Returns the contents of the asset manifests that the stack depends on.
+    /// </summary>
+    /// <remarks>
+    /// jsii creates the dependencies as their declared type <see cref="CloudArtifact"/>, so <c>OfType&lt;AssetManifestArtifact&gt;()</c> never finds one.
+    /// </remarks>
+    internal static List<IAssetManifest> GetAssetManifests(CloudFormationStackArtifact artifact)
+        => artifact.Dependencies
+            .Where(AssetManifestArtifact.IsAssetManifestArtifact)
+            .Select(a => ((DeputyBase)a.Manifest.Properties!).UnsafeCast<IAssetManifestProperties>().File)
+            .Select(file => Manifest.LoadAssetManifest(Path.Combine(artifact.Assembly.Directory, file)))
+            .ToList();
 
     internal static async Task CheckAndUploadManifestsAsync(
         IEnumerable<IAssetManifest> manifests,

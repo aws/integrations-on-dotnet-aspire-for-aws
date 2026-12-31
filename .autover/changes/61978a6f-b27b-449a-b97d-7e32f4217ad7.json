@@ -1,0 +1,11 @@
+{
+  "Projects": [
+    {
+      "Name": "Aspire.Hosting.AWS",
+      "Type": "Patch",
+      "ChangelogMessages": [
+        "Fixed an issue where the file assets of a CDK stack were not uploaded during provisioning"
+      ]
+    }
+  ]
+}
